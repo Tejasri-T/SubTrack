@@ -60,7 +60,9 @@ git status
 git diff --stat
 ```
 
-- **Secret and artifact guard:** never stage `.env*`, credential/token files, `*secret*`, `__pycache__/`, `*.pyc`, or scratch files. Exclude them and tell the user; don't run `git add -A` blindly.
+- **Secret and artifact guard:** inspect the complete staged index and outgoing changes, not just files you choose to stage. Never commit or push `.env*`, credential/token files, `*secret*`, `__pycache__/`, `*.pyc`, or scratch files. Exclude them and tell the user; don't run `git add -A` blindly.
+  - Before committing, check `git diff --cached --name-status` to catch any secret, artifact, or unrelated file already in the index; unstage or stop if found.
+  - Before pushing, check all outgoing commits (`git diff --name-status origin/<base>...HEAD`, and `git log --stat origin/<base>..HEAD`) to ensure earlier commits do not contain secrets or artifacts. If any are found, stop and report without pushing.
 - **Quick verification:** if fast checks exist (tests on affected code, a linter), run them first. If none run, say so in the PR description.
 - **Stage and commit** with a Conventional Commit message (use the user's message if given):
 
@@ -81,9 +83,15 @@ If the push is rejected or authentication fails, report it and stop.
 
 ### 4. Open the pull request, then STOP
 
-First check whether a PR already exists for the branch (`gh pr list --head <branch> --json number,url`); reuse it if so.
+First check whether a PR already exists for the branch:
 
-Otherwise create it targeting `<base>`. Write the body to a temp file to avoid quoting problems:
+```powershell
+gh pr list --head <branch> --json number,url,baseRefName
+```
+
+If one exists, reuse it and update `<base>` to its `baseRefName` for cleanup and the final summary (do not keep the origin default branch).
+
+Otherwise keep the origin default branch as `<base>` and create the PR targeting `<base>`. Write the body to a temp file to avoid quoting problems:
 
 ```powershell
 gh pr create --base <base> --head <branch> --title "<title>" --body-file <path>
@@ -110,10 +118,12 @@ Run this only when the user says the PR is merged (or asks you to continue/clean
 ### 5. Verify the PR is actually merged
 
 ```powershell
-gh pr view <number> --json state,mergedAt,mergeCommit
+gh pr view <number> --json state,mergedAt,mergeCommit,headRefOid,baseRefName
 ```
 
-(If you don't have the number, use `gh pr list --head <branch> --state all --json number,state,mergedAt`.)
+(If you don't have the number, use `gh pr list --head <branch> --state all --json number,state,mergedAt,mergeCommit,headRefOid,baseRefName`.)
+
+Record `<head-sha>` (`headRefOid`) and use `baseRefName` as `<base>`.
 
 - `state` is `MERGED`: continue.
 - `OPEN`: tell the user it still shows as open and wait.
@@ -125,25 +135,40 @@ Order matters: pull before deleting, because `git branch -d` checks that `<base>
 
 ```powershell
 git checkout <base>
+if ($LASTEXITCODE -ne 0) { throw "checkout failed" }
 git pull --ff-only origin <base>
+if ($LASTEXITCODE -ne 0) { throw "pull --ff-only failed" }
 git fetch origin --prune
 ```
 
-Delete the remote branch only if it still exists (GitHub's "delete branch" button may have removed it):
+Stop before any branch-deletion or synced-base reporting steps if either `git checkout` or `git pull --ff-only` fails.
+
+Before deleting either ref, verify that both the current remote tip and local tip still match `<head-sha>` (the merged PR head):
 
 ```powershell
 git ls-remote --heads origin <branch>
-git push origin --delete <branch>   # only if the line above printed a ref
+git rev-parse --verify refs/heads/<branch>   # only if the local branch exists
 ```
 
-Delete the local branch only if it exists:
+- If the remote ref exists and its SHA differs from `<head-sha>`, **preserve both refs**, tell the user the remote branch has moved or been recreated with unmerged work, and stop.
+- If the local branch exists and its SHA differs from `<head-sha>`, **preserve the local branch**, tell the user it has additional commits after the merged PR, and do not delete it.
+
+Delete the remote branch only if it still exists and its SHA equals `<head-sha>`, binding the delete to `<head-sha>` so a concurrent update cannot be removed:
+
+```powershell
+git push --force-with-lease=refs/heads/<branch>:<head-sha> origin :refs/heads/<branch>
+```
+
+If Git rejects the conditional delete, the remote branch moved after verification; preserve it and report the failure.
+
+Delete the local branch only if it exists and its SHA equals `<head-sha>`:
 
 ```powershell
 git branch --list <branch>
-git branch -d <branch>              # only if the line above printed the branch
+git branch -d <branch>              # only if the line above printed the branch and tip == <head-sha>
 ```
 
-If `-d` refuses (e.g. the PR was squash-merged on GitHub), confirm the PR state is `MERGED` from Step 5, then use `-D`.
+Do **not** bypass a refused `git branch -d` with `-D` (even for a squash merge). Report that `-d` refused so the user can verify no unmerged work would be lost and delete it manually if desired.
 
 ### 7. Final summary
 

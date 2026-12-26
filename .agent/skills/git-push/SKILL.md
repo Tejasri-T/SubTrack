@@ -4,8 +4,9 @@ description: >-
   Push local code changes to GitHub with a simple add, commit, push flow. Use
   this skill whenever the user wants to push code, upload changes to GitHub,
   commit and push, save their work to a repo, or says things like "push this",
-  "git push", "commit my changes", or "send this to GitHub", even if they don't
-  mention every step. Do NOT use when the user asks for a feature branch or pull
+  "git push", or "send this to GitHub", even if they don't mention every step.
+  For local-only requests like "commit my changes", commit locally and ask
+  before pushing. Do NOT use when the user asks for a feature branch or pull
   request (use git-pr instead).
 ---
 
@@ -16,18 +17,26 @@ A linear flow to get local changes onto GitHub: add, commit, push. Run commands 
 ## Steps
 
 1. **Check state**
-   Run `git status --short`. If there are no changes, tell the user there is nothing to push and stop.
-   Glance at the output for obvious secrets (`.env`, credential/token/key files); if any appear, warn the user and ask before continuing.
+   Run `git status --short --untracked-files=all` (do not rely on collapsed directory output, which hides files such as `config/.env`).
+   - Also inspect the existing index with `git diff --cached --name-status`.
+   - If there are no uncommitted changes, check whether the current branch has outgoing commits (`git status -sb` or `git rev-list --count '@{u}..HEAD'`). If it does and the user asked to push, skip to Step 4; otherwise tell the user there is nothing to push and stop.
+   - Check both untracked/modified files and already-staged files for secrets (`.env*`, credential/token/key files, `*secret*`); exclude them and warn the user before continuing.
 
 2. **Add**
-   Run `git add .`
+   Run staging from the repository root (`git rev-parse --show-toplevel`) or use root-relative paths so requested changes outside the current subdirectory are included.
+   - Do **not** run `git add .` blindly. Stage only the explicit paths for the requested changes:
+     ```powershell
+     git add -- <root-relative-path> ...
+     ```
+   - Before committing, re-run `git diff --cached --name-status` to confirm no unrelated staged changes or secret files are included.
 
 3. **Commit**
    Run `git commit -m "<message>"`
    - Use the message the user gave. If they gave none, write a short, imperative summary of the changes (e.g. `Add login form validation`), based on `git status` / `git diff --cached --stat`.
 
-4. **Push**
-   Run `git push`
+4. **Push (only when explicitly requested)**
+   Do **not** push if the user only asked to commit locally (e.g. "commit my changes"); stop after Step 3 and ask before publishing to GitHub.
+   When the user asked to push/upload/publish, run `git push`
    - If the branch has no upstream yet, run `git push -u origin <current-branch>` (get the branch with `git branch --show-current`).
 
 5. **Report**
